@@ -18,7 +18,7 @@ netwatch: src/cli.c src/core.c src/core.h
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/cli.c src/core.c
 
 netwatch-gui: src/gui.c src/core.c src/core.h
-	$(CC) $(CFLAGS) $(GTK_CFLAGS) $(LDFLAGS) -o $@ src/gui.c src/core.c $(GTK_LIBS)
+	$(CC) $(CFLAGS) -Wno-deprecated-declarations $(GTK_CFLAGS) $(LDFLAGS) -o $@ src/gui.c src/core.c $(GTK_LIBS)
 
 install: all
 	install -Dm755 netwatch $(DESTDIR)$(PREFIX)/bin/netwatch

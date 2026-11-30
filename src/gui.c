@@ -1,10 +1,12 @@
 /*
- * netwatch - GTK3 front-end
+ * netwatch - GTK3 front-end with system tray icon
  * Author: Paymaan Jafari
  * License: MIT (see LICENSE)
  *
  * Probing runs in a GTask worker thread so the window never freezes.
  * One 1-second timer drives everything; idle CPU is effectively zero.
+ * Alarms: one notification + sound when the line goes down, a silent
+ * notification when it is back. "Mute alarms" silences all of it.
  */
 #include "core.h"
 
@@ -22,16 +24,40 @@ static const char *CSS =
     ".up{background:#2e7d32;} .isp{background:#c62828;}"
     ".lan{background:#ef6c00;} .unk{background:#616161;}"
     ".big{font-size:26pt;font-weight:bold;}"
-    ".log{color:#cfcfcf;font-family:monospace;font-size:9pt;}";
+    ".log{color:#cfcfcf;font-family:monospace;font-size:9pt;}"
+    "checkbutton label{color:#cfcfcf;}";
 
 static struct {
-    nw_cfg cfg;
+    nw_cfg cfg;                 /* cfg.quiet doubles as the "muted" flag */
     nw_mon mon;
     GtkWidget *win, *card, *status, *detail, *stats, *hist;
+    GtkWidget *mute_chk, *mute_item, *show_item;
+    GtkStatusIcon *tray;
+    GdkPixbuf *dots[4];
     int busy, since_probe;
     nw_sample last;
     char lines[HIST_LINES][128];
 } A;
+
+/* ------------------------------------------------------------- helpers */
+
+static GdkPixbuf *make_dot(double r, double g, double b)
+{
+    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 22, 22);
+    cairo_t *c = cairo_create(s);
+    GdkPixbuf *p;
+
+    cairo_arc(c, 11, 11, 9, 0, 2 * G_PI);
+    cairo_set_source_rgb(c, r, g, b);
+    cairo_fill_preserve(c);
+    cairo_set_source_rgba(c, 0, 0, 0, 0.55);
+    cairo_set_line_width(c, 1.5);
+    cairo_stroke(c);
+    p = gdk_pixbuf_get_from_surface(s, 0, 0, 22, 22);
+    cairo_destroy(c);
+    cairo_surface_destroy(s);
+    return p;
+}
 
 static void hist_push(const char *fmt, ...)
 {
@@ -55,9 +81,87 @@ static void hist_push(const char *fmt, ...)
     g_string_free(g, TRUE);
 }
 
+/* ---------------------------------------------------------- mute / tray */
+
+static void apply_mute(gboolean on)
+{
+    if ((gboolean)A.cfg.quiet == on) return;       /* also stops widget ping-pong */
+    A.cfg.quiet = on;
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.mute_chk), on);
+    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(A.mute_item), on);
+    hist_push(on ? "alarms muted" : "alarms unmuted");
+}
+
+static void on_chk_toggled(GtkToggleButton *b, gpointer u)
+{
+    (void)u;
+    apply_mute(gtk_toggle_button_get_active(b));
+}
+
+static void on_item_toggled(GtkCheckMenuItem *i, gpointer u)
+{
+    (void)u;
+    apply_mute(gtk_check_menu_item_get_active(i));
+}
+
+static void toggle_window(void)
+{
+    if (gtk_widget_get_visible(A.win)) gtk_widget_hide(A.win);
+    else gtk_window_present(GTK_WINDOW(A.win));
+}
+
+static void on_tray_activate(GtkStatusIcon *i, gpointer u) { (void)i; (void)u; toggle_window(); }
+static void on_show_item(GtkMenuItem *i, gpointer u)       { (void)i; (void)u; toggle_window(); }
+static void on_quit_item(GtkMenuItem *i, gpointer u)       { (void)i; (void)u; gtk_main_quit(); }
+
+static void on_tray_menu(GtkStatusIcon *icon, guint button, guint time, gpointer menu)
+{
+    gtk_menu_popup(GTK_MENU(menu), NULL, NULL, gtk_status_icon_position_menu, icon, button, time);
+}
+
+static gboolean on_delete(GtkWidget *w, GdkEvent *e, gpointer u)
+{
+    (void)e; (void)u;
+    if (A.tray && gtk_status_icon_is_embedded(A.tray)) {   /* close = hide to tray */
+        gtk_widget_hide(w);
+        return TRUE;
+    }
+    return FALSE;                                          /* no tray: really quit */
+}
+
+static void build_tray(void)
+{
+    GtkWidget *menu = gtk_menu_new(), *quit;
+
+    A.dots[NW_UNKNOWN]  = make_dot(0.38, 0.38, 0.38);
+    A.dots[NW_UP]       = make_dot(0.18, 0.62, 0.22);
+    A.dots[NW_ISP_DOWN] = make_dot(0.85, 0.16, 0.16);
+    A.dots[NW_LAN_DOWN] = make_dot(0.95, 0.52, 0.05);
+
+    A.show_item = gtk_menu_item_new_with_label("Show / hide window");
+    A.mute_item = gtk_check_menu_item_new_with_label("Mute alarms");
+    quit = gtk_menu_item_new_with_label("Quit");
+    g_signal_connect(A.show_item, "activate", G_CALLBACK(on_show_item), NULL);
+    g_signal_connect(A.mute_item, "toggled", G_CALLBACK(on_item_toggled), NULL);
+    g_signal_connect(quit, "activate", G_CALLBACK(on_quit_item), NULL);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), A.show_item);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), A.mute_item);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), quit);
+    gtk_widget_show_all(menu);
+
+    A.tray = gtk_status_icon_new_from_pixbuf(A.dots[NW_UNKNOWN]);
+    g_signal_connect(A.tray, "activate", G_CALLBACK(on_tray_activate), NULL);
+    g_signal_connect(A.tray, "popup-menu", G_CALLBACK(on_tray_menu), menu);
+}
+
+/* ------------------------------------------------------------- display */
+
 static void refresh(void)
 {
     static const char *cls[] = { "unk", "up", "isp", "lan" };
+    static nw_state shown = (nw_state)-1;
+    static int shown_mute = -1;
     GtkStyleContext *sc = gtk_widget_get_style_context(A.card);
     char d[32], tot[32], buf[200];
     nw_mon *m = &A.mon;
@@ -78,7 +182,18 @@ static void refresh(void)
     nw_fmt_dur(m->total_down_s, tot, sizeof tot);
     snprintf(buf, sizeof buf, "This session: %d outage(s), %s total downtime", m->outages, tot);
     gtk_label_set_text(GTK_LABEL(A.stats), buf);
+
+    if (shown != m->state || shown_mute != A.cfg.quiet) {      /* tray: update on change only */
+        shown = m->state;
+        shown_mute = A.cfg.quiet;
+        gtk_status_icon_set_from_pixbuf(A.tray, A.dots[m->state]);
+        snprintf(buf, sizeof buf, "Netwatch v%s \xe2\x80\x94 %s%s", NW_VERSION,
+                 nw_state_name(m->state), A.cfg.quiet ? " (alarms muted)" : "");
+        gtk_status_icon_set_tooltip_text(A.tray, buf);
+    }
 }
+
+/* ------------------------------------------------------------- probing */
 
 static void probe_thread(GTask *t, gpointer src, gpointer data, GCancellable *c)
 {
@@ -107,8 +222,7 @@ static void probe_done(GObject *o, GAsyncResult *r, gpointer u)
         break;
     case NW_EV_DOWN:
         hist_push("DOWN: %s", nw_state_name(A.mon.state));
-        if (!A.cfg.quiet) nw_alert(1, nw_state_name(A.mon.state), nw_state_hint(A.mon.state));
-        gtk_window_present(GTK_WINDOW(A.win));
+        if (!A.cfg.quiet) nw_alert(1, 1, nw_state_name(A.mon.state), nw_state_hint(A.mon.state));
         break;
     case NW_EV_CAUSE:
         hist_push("cause now: %s", nw_state_name(A.mon.state));
@@ -117,7 +231,7 @@ static void probe_done(GObject *o, GAsyncResult *r, gpointer u)
         nw_fmt_dur(A.mon.last_outage_s, d, sizeof d);
         hist_push("UP: restored after %s", d);
         snprintf(buf, sizeof buf, "Connection restored after %s", d);
-        if (!A.cfg.quiet) nw_alert(0, "ONLINE", buf);
+        if (!A.cfg.quiet) nw_alert(0, 0, "ONLINE", buf);
         break;
     default:
         break;
@@ -143,12 +257,15 @@ static gboolean tick(gpointer u)
     return G_SOURCE_CONTINUE;
 }
 
-static void build_ui(void)
+/* ------------------------------------------------------------------ UI */
+
+static void build_ui(int start_hidden)
 {
     GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     GtkWidget *foot = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     GtkCssProvider *css = gtk_css_provider_new();
     char title[96];
+    int muted = A.cfg.quiet;
 
     gtk_css_provider_load_from_data(css, CSS, -1, NULL);
     gtk_style_context_add_provider_for_screen(gdk_screen_get_default(),
@@ -157,7 +274,8 @@ static void build_ui(void)
     snprintf(title, sizeof title, "Netwatch v%s", nw_version_string());
     A.win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(A.win), title);
-    gtk_window_set_default_size(GTK_WINDOW(A.win), 380, 290);
+    gtk_window_set_default_size(GTK_WINDOW(A.win), 380, 310);
+    g_signal_connect(A.win, "delete-event", G_CALLBACK(on_delete), NULL);
     g_signal_connect(A.win, "destroy", G_CALLBACK(gtk_main_quit), NULL);
 
     A.card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
@@ -175,34 +293,50 @@ static void build_ui(void)
     gtk_style_context_add_class(gtk_widget_get_style_context(A.hist), "log");
     gtk_widget_set_halign(A.stats, GTK_ALIGN_START);
     gtk_widget_set_halign(A.hist, GTK_ALIGN_START);
+
+    A.mute_chk = gtk_check_button_new_with_label("Mute alarms (sound + notifications)");
+    gtk_widget_set_halign(A.mute_chk, GTK_ALIGN_START);
+    g_signal_connect(A.mute_chk, "toggled", G_CALLBACK(on_chk_toggled), NULL);
+
     gtk_widget_set_margin_start(foot, 14);
     gtk_widget_set_margin_top(foot, 10);
     gtk_widget_set_margin_bottom(foot, 10);
+    gtk_box_pack_start(GTK_BOX(foot), A.mute_chk, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(foot), A.stats, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(foot), A.hist, FALSE, FALSE, 0);
 
     gtk_box_pack_start(GTK_BOX(root), A.card, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(root), foot, TRUE, TRUE, 0);
     gtk_container_add(GTK_CONTAINER(A.win), root);
-    gtk_widget_show_all(A.win);
+
+    build_tray();
+    if (muted) {                          /* -q: start with alarms muted */
+        A.cfg.quiet = 0;
+        apply_mute(TRUE);
+    }
+
+    if (!start_hidden) gtk_widget_show_all(A.win);
+    else gtk_widget_show_all(root);       /* realize children, keep window hidden */
 }
 
 int main(int argc, char **argv)
 {
-    int opt;
+    int opt, hidden = 0;
 
     nw_cfg_init(&A.cfg);
-    while ((opt = getopt(argc, argv, "i:t:f:T:qVh")) != -1) {
+    while ((opt = getopt(argc, argv, "i:t:f:T:qmVh")) != -1) {
         int r = nw_cfg_opt(&A.cfg, opt, optarg);
         if (r < 0) return 2;
         if (r > 0) continue;
         switch (opt) {
+        case 'm': hidden = 1; break;
         case 'V':
             printf("netwatch-gui %s\nAuthor: %s\n", nw_version_string(), NW_AUTHOR);
             return 0;
         case 'h':
-            puts("netwatch-gui [-i SEC] [-t MS] [-f N] [-T IP[:PORT]]... [-q] [-V] [-h]\n"
-                 "See 'netwatch -h' for the meaning of each option.");
+            puts("netwatch-gui [-i SEC] [-t MS] [-f N] [-T IP[:PORT]]... [-q] [-m] [-V] [-h]\n"
+                 "  -q  start with alarms muted      -m  start hidden in the tray\n"
+                 "See 'netwatch -h' for the other options.");
             return 0;
         default:
             return 2;
@@ -213,7 +347,7 @@ int main(int argc, char **argv)
     nw_mon_init(&A.mon, A.cfg.fails_needed);
     g_set_prgname("netwatch");
     gtk_init(NULL, NULL);
-    build_ui();
+    build_ui(hidden);
     refresh();
     g_timeout_add_seconds(1, tick, NULL);
     start_probe();

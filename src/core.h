@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <time.h>
 
-#define NW_VERSION "1.0.0"
+#define NW_VERSION "1.1.1"
 #define NW_AUTHOR  "Paymaan Jafari"
 #define NW_MAX_T   8
 
@@ -65,6 +65,7 @@ void        nw_log_outage(time_t from, time_t to, nw_state cause);
 int         nw_report(FILE *out);
 
 void nw_init_alerts(void);
-void nw_alert(int down, const char *title, const char *body);
+/* sound: play a warning tone (DOWN only; restore notices stay silent) */
+void nw_alert(int down, int sound, const char *title, const char *body);
 
 #endif

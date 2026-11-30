@@ -4,7 +4,7 @@ Tiny network connectivity monitor for Linux, in C. A terminal version and a GTK3
 sharing one core. It warns you the moment your connection drops, tells you *where* it dropped,
 and keeps a log of every outage, which is useful evidence when an ISP won't listen.
 
-Author: Paymaan Jafari - License: MIT - Version: 1.0.0
+Author: Paymaan Jafari - License: MIT - Version: 1.1.1
 
 ## What it does
 
@@ -15,10 +15,20 @@ Author: Paymaan Jafari - License: MIT - Version: 1.0.0
   - **INTERNET DOWN**: your router answers but the internet does not (ADSL / ISP side)
   - **LOCAL LINK DOWN**: no route, or your router is unreachable (Wi-Fi, cable, router)
 - Needs 2 consecutive failed probes before declaring an outage (no false alarms from one lost packet).
-- On outage: desktop notification (critical), warning sound, and the live status line turns to DOWN.
-  On recovery: a notification with the outage length.
+- Deliberately few alarms: one notification + warning sound when the line goes down, and one
+  silent notification (with the outage length) when it is back. Nothing repeats while it stays down.
+- Alarms can be muted on demand (see below). The tray icon and the log keep working while muted.
 - Logs every outage to `~/.local/share/netwatch/outages.csv`
   (`down_at,up_at,duration_s,cause`). `netwatch -r` prints a summary.
+
+## Tray icon and muting (GUI)
+
+- The tray icon is a coloured dot: green = online, red = internet down, orange = local link down,
+  grey = checking. The tooltip shows the state and whether alarms are muted.
+- Left-click the icon: show / hide the window. Right-click: menu with **Mute alarms**, show/hide, Quit.
+- Closing the window hides it to the tray; use Quit in the tray menu to exit.
+- The window also has a **Mute alarms** checkbox, kept in sync with the tray menu.
+- Terminal version: `kill -USR1 <pid>` toggles mute; `-q` starts muted.
 
 ## Build (Linux Mint / Ubuntu / Debian)
 
@@ -32,22 +42,27 @@ Author: Paymaan Jafari - License: MIT - Version: 1.0.0
     ./netwatch                 # live status line, Ctrl+C to stop
     ./netwatch -v              # one line per probe
     ./netwatch -r              # outage report from the log
-    ./netwatch-gui             # window: green / red / orange status card
+    ./netwatch-gui             # window + tray icon
+    ./netwatch-gui -m          # start hidden in the tray
+    ./netwatch-gui -q          # start with alarms muted
     ./netwatch -i 2 -f 3       # probe every 2 s, 3 failures = outage
     ./netwatch -T 1.1.1.1:443 -T 8.8.4.4:53   # your own targets
 
 Options (both programs): `-i SEC` interval, `-t MS` timeout, `-f N` failures needed,
-`-T IP[:PORT]` target (repeatable), `-q` no notification/sound, `-V` version, `-h` help.
-CLI only: `-v` verbose, `-r` report.
+`-T IP[:PORT]` target (repeatable), `-q` start muted, `-V` version, `-h` help.
+CLI only: `-v` verbose, `-r` report. GUI only: `-m` start hidden in the tray.
 
-Autostart the GUI at login: `cp packaging/netwatch.desktop ~/.config/autostart/`
-(the Exec line needs `netwatch-gui` on your PATH, i.e. after `make install`).
+Autostart the GUI at login (hidden in the tray):
+`mkdir -p ~/.config/autostart && cp packaging/netwatch-autostart.desktop ~/.config/autostart/`
+(needs `netwatch-gui` on your PATH, i.e. after `sudo make install`).
 
 ## Notes
 
 - If your router silently drops all traffic to itself (ports 80/443/53/23), an ISP fault can be
   reported as "LOCAL LINK DOWN". The outage itself is still detected and logged.
 - Alerts use `notify-send` and `paplay`, both present on a default Mint install.
+- The tray icon uses GtkStatusIcon, which Cinnamon supports. If your panel has no tray area,
+  closing the window quits the program instead of hiding it.
 - Do not run both programs at once if you want a single, unduplicated outage log.
 
 ## Publish to GitHub
@@ -61,5 +76,10 @@ Autostart the GUI at login: `cp packaging/netwatch.desktop ~/.config/autostart/`
 
 ## Version history
 
+- 1.1.1 - fix: popups no longer stay on screen until dismissed. They now use normal urgency with a
+  timeout (10 s for DOWN, 5 s for restored) and replace the previous netwatch popup.
+- 1.1.0 - system tray icon (state colours, menu), Mute alarms toggle (tray, window, SIGUSR1 in the
+  terminal version), close-to-tray, `-m` start hidden, quieter alerts (sound only on DOWN, no
+  repeats, restore notice is silent, window no longer pops up).
 - 1.0.0 - first release: CLI + GTK3 GUI, parallel TCP probing, ISP/local fault classification,
   outage log and report, notifications and sound.

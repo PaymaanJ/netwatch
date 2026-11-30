@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Netwatch
+Comment=Network connectivity monitor (starts hidden in the tray)
+Exec=netwatch-gui -m
+Icon=network-wired
+Terminal=false
+X-GNOME-Autostart-enabled=true

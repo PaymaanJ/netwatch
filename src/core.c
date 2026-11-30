@@ -374,17 +374,20 @@ static void spawn_quiet(char *const argv[])
     posix_spawn_file_actions_destroy(&fa);
 }
 
-void nw_alert(int down, const char *title, const char *body)
+void nw_alert(int down, int sound, const char *title, const char *body)
 {
+    /* Normal urgency + timeout so the popup dismisses itself (critical ones are sticky
+     * on Cinnamon). The synchronous hint lets a new popup replace the previous one. */
     char *notify[] = { "notify-send", "-a", "netwatch",
-                       "-u", down ? "critical" : "normal",
+                       "-u", "normal",
+                       "-t", down ? "10000" : "5000",
+                       "-h", "string:x-canonical-private-synchronous:netwatch",
                        "-i", down ? "network-offline" : "network-transmit-receive",
                        (char *)title, (char *)body, NULL };
-    const char *snd = down ? "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga"
-                           : "/usr/share/sounds/freedesktop/stereo/complete.oga";
+    const char *snd = "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga";
 
     spawn_quiet(notify);
-    if (access(snd, R_OK) == 0) {
+    if (sound && access(snd, R_OK) == 0) {
         char *play[] = { "paplay", (char *)snd, NULL };
         spawn_quiet(play);
     }

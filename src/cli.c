@@ -14,7 +14,9 @@
 #include <unistd.h>
 
 static volatile sig_atomic_t stop;
+static volatile sig_atomic_t mute_req;
 static void on_sig(int s) { (void)s; stop = 1; }
+static void on_usr1(int s) { (void)s; mute_req = 1; }
 
 static void usage(FILE *o)
 {
@@ -24,7 +26,8 @@ static void usage(FILE *o)
           "  -t MS         probe timeout (default 1500)\n"
           "  -f N          consecutive failures before an outage is declared (default 2)\n"
           "  -T IP[:PORT]  custom internet target, repeatable (default 1.1.1.1, 8.8.8.8, 9.9.9.9)\n"
-          "  -q            quiet: no desktop notification or sound\n"
+          "  -q            start muted: no desktop notification or sound\n"
+          "                (toggle while running: kill -USR1 <pid>)\n"
           "  -v            print every probe on its own line\n"
           "  -r            print outage report from the log and exit\n"
           "  -V            show version\n"
@@ -66,6 +69,8 @@ int main(int argc, char **argv)
     sa.sa_handler = on_sig;                 /* no SA_RESTART: sleep is interruptible */
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
+    sa.sa_handler = on_usr1;
+    sigaction(SIGUSR1, &sa, NULL);
     nw_init_alerts();
     nw_mon_init(&mon, cfg.fails_needed);
     tty = isatty(STDOUT_FILENO);
@@ -81,6 +86,13 @@ int main(int argc, char **argv)
         nw_event ev;
         time_t now = time(NULL);
 
+        if (mute_req) {
+            mute_req = 0;
+            cfg.quiet = !cfg.quiet;
+            if (tty) printf("\r\033[K");
+            printf("[%s] alarms %s\n", (stamp(t, sizeof t), t), cfg.quiet ? "MUTED" : "unmuted");
+        }
+
         nw_sample_now(&cfg, &s);
         now = time(NULL);
         ev = nw_mon_update(&mon, &s, now);
@@ -93,7 +105,7 @@ int main(int argc, char **argv)
             break;
         case NW_EV_DOWN:
             printf("[%s] DOWN  %s - %s\n", t, nw_state_name(mon.state), nw_state_hint(mon.state));
-            if (!cfg.quiet) nw_alert(1, nw_state_name(mon.state), nw_state_hint(mon.state));
+            if (!cfg.quiet) nw_alert(1, 1, nw_state_name(mon.state), nw_state_hint(mon.state));
             break;
         case NW_EV_CAUSE:
             printf("[%s] still down, cause now: %s - %s\n", t, nw_state_name(mon.state),
@@ -103,7 +115,7 @@ int main(int argc, char **argv)
             nw_fmt_dur(mon.last_outage_s, d, sizeof d);
             printf("[%s] UP    connection restored after %s\n", t, d);
             snprintf(line, sizeof line, "Connection restored after %s", d);
-            if (!cfg.quiet) nw_alert(0, "ONLINE", line);
+            if (!cfg.quiet) nw_alert(0, 0, "ONLINE", line);
             break;
         default:
             break;
@@ -124,7 +136,7 @@ int main(int argc, char **argv)
         next.tv_sec += cfg.interval_s;
         clock_gettime(CLOCK_MONOTONIC, &cur);
         if (next.tv_sec < cur.tv_sec) next = cur;    /* don't burst to catch up */
-        while (!stop && clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL) == EINTR)
+        while (!stop && !mute_req && clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL) == EINTR)
             ;
     }
 
