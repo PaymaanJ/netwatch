@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Netwatch
+Comment=Network connectivity monitor with disconnect alerts
+Exec=netwatch-gui
+Icon=network-wired
+Terminal=false
+Categories=Network;Monitor;
