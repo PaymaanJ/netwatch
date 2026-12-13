@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""netwatch-charts - pie and bar charts of the netwatch outage log.
+
+Reads ~/.local/share/netwatch/outages.csv (written by netwatch / netwatch-gui)
+and draws one A4-landscape page. Output format follows the file extension
+(.png or .pdf).
+
+Author: Paymaan Jafari
+License: MIT
+"""
+import argparse
+import csv
+import datetime as dt
+import os
+import sys
+from collections import Counter, OrderedDict
+
+VERSION = "1.3.0"
+BUILD_DATE = "2026-12-13"
+AUTHOR = "Paymaan Jafari"
+
+ISP_COLOR, LOCAL_COLOR = "#c62828", "#ef6c00"
+BUCKET_COLORS = ["#ffcdd2", "#ef9a9a", "#e57373", "#c62828", "#7f0000"]
+TOD_COLORS = ["#3949ab", "#fdd835", "#fb8c00", "#6a1b9a"]
+SEQ_COLORS = ["#c62828", "#ef6c00", "#f9a825", "#7cb342", "#00897b",
+              "#039be5", "#5e35b1", "#8e24aa", "#6d4c41"]
+
+
+def default_log():
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(base, "netwatch", "outages.csv")
+
+
+def parse_date(s):
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return dt.datetime.strptime(s, fmt)
+        except ValueError:
+            pass
+    raise argparse.ArgumentTypeError("use YYYY-MM-DD or 'YYYY-MM-DD HH:MM'")
+
+
+def fmt_dur(s):
+    s = int(round(s))
+    if s >= 3600:
+        return "%dh %02dm" % (s // 3600, (s % 3600) // 60)
+    if s >= 60:
+        return "%dm %02ds" % (s // 60, s % 60)
+    return "%ds" % s
+
+
+def load(path, since):
+    rows = []
+    with open(path, newline="") as f:
+        for r in csv.DictReader(f):
+            try:
+                a = dt.datetime.strptime(r["down_at"], "%Y-%m-%d %H:%M:%S")
+                b = dt.datetime.strptime(r["up_at"], "%Y-%m-%d %H:%M:%S")
+            except (KeyError, ValueError):
+                continue
+            if since and a < since:
+                continue
+            rows.append([a, b, r.get("cause") == "isp"])
+    rows.sort(key=lambda x: x[0])
+    merged, dups = [], 0
+    for a, b, isp in rows:            # merge overlaps left by two instances logging at once
+        if merged and a < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+            dups += 1
+        else:
+            merged.append([a, b, isp])
+    return [dict(a=a, b=b, dur=(b - a).total_seconds(), isp=isp) for a, b, isp in merged], dups
+
+
+def pie(ax, title, labels, values, colors, note=None):
+    ax.set_title(title, fontsize=10, fontweight="bold", pad=8)
+    pairs = [(l, v, c) for l, v, c in zip(labels, values, colors) if v > 0]
+    if not pairs:
+        ax.text(0.5, 0.5, "no data", ha="center", va="center", transform=ax.transAxes)
+        ax.axis("off")
+        return
+    total = float(sum(v for _, v, _ in pairs))
+    wedges, _ = ax.pie([v for _, v, _ in pairs], colors=[c for _, _, c in pairs],
+                       startangle=90, counterclock=False,
+                       wedgeprops=dict(edgecolor="white", linewidth=1.2))
+    import math
+    for w, (_, v, _) in zip(wedges, pairs):
+        if v / total >= 0.06:
+            ang = math.radians((w.theta1 + w.theta2) / 2.0)
+            ax.text(0.62 * math.cos(ang), 0.62 * math.sin(ang), "%.0f%%" % (100 * v / total),
+                    ha="center", va="center", fontsize=8, color="black", fontweight="bold")
+    ax.legend(wedges, ["%s  (%s)" % (l, note(v) if note else v) for l, v, _ in pairs],
+              loc="upper center", bbox_to_anchor=(0.5, 0.02), fontsize=7.5, frameon=False,
+              ncol=2 if len(pairs) > 4 else 1, columnspacing=1.2)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Charts of the netwatch outage log.")
+    ap.add_argument("-l", "--log", default=default_log(), help="outage log (default: %(default)s)")
+    ap.add_argument("-s", "--since", type=parse_date, help="only outages since this date")
+    ap.add_argument("-o", "--output", default="netwatch-charts.png", help=".png or .pdf (default: %(default)s)")
+    ap.add_argument("-V", "--version", action="store_true", help="show version and exit")
+    args = ap.parse_args()
+
+    if args.version:
+        print("netwatch-charts %s (build %s)\nAuthor: %s" % (VERSION, BUILD_DATE, AUTHOR))
+        return 0
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        print("netwatch-charts needs matplotlib:  sudo apt install python3-matplotlib", file=sys.stderr)
+        return 1
+    if not os.path.exists(args.log):
+        print("No log found at %s" % args.log, file=sys.stderr)
+        return 1
+
+    rows, dups = load(args.log, args.since)
+    if not rows:
+        print("No outages in the selected period.", file=sys.stderr)
+        return 1
+    isp = [r for r in rows if r["isp"]]
+    loc = [r for r in rows if not r["isp"]]
+    isp_down = sum(r["dur"] for r in isp)
+    loc_down = sum(r["dur"] for r in loc)
+
+    fig, axes = plt.subplots(2, 3, figsize=(11.69, 8.27))
+    fig.subplots_adjust(left=0.05, right=0.97, top=0.86, bottom=0.20, hspace=0.75, wspace=0.28)
+    first, last = rows[0]["a"], rows[-1]["b"]
+    fig.suptitle("Netwatch outage charts", fontsize=16, fontweight="bold", x=0.05, ha="left", y=0.965)
+    fig.text(0.05, 0.915,
+             "%s  to  %s    |    %d outages, %s down in total%s"
+             % (first.strftime("%Y-%m-%d %H:%M"), last.strftime("%Y-%m-%d %H:%M"), len(rows),
+                fmt_dur(isp_down + loc_down),
+                "    |    %d duplicate record(s) merged" % dups if dups else ""),
+             fontsize=9, color="#444444")
+
+    pie(axes[0][0], "Outages by cause (count)", ["Internet / ISP side", "Local link"],
+        [len(isp), len(loc)], [ISP_COLOR, LOCAL_COLOR])
+    pie(axes[0][1], "Downtime by cause (time)", ["Internet / ISP side", "Local link"],
+        [isp_down, loc_down], [ISP_COLOR, LOCAL_COLOR], note=fmt_dur)
+
+    edges = [("under 10 s", 0, 10), ("10-29 s", 10, 30), ("30-60 s", 30, 61),
+             ("1-5 min", 61, 301), (" over 5 min", 301, 10**9)]
+    counts = [sum(1 for r in isp if lo <= r["dur"] < hi) for _, lo, hi in edges]
+    pie(axes[0][2], "ISP-side outage lengths (count)", [e[0].strip() for e in edges], counts, BUCKET_COLORS)
+
+    per_day = OrderedDict()
+    for r in isp:
+        per_day.setdefault(r["a"].date(), 0)
+        per_day[r["a"].date()] += r["dur"]
+    days = sorted(per_day.items(), key=lambda kv: -kv[1])
+    head, tail = days[:6], days[6:]
+    labels = [d.strftime("%b %d") for d, _ in head]
+    vals = [v for _, v in head]
+    if tail:
+        labels.append("%d other days" % len(tail))
+        vals.append(sum(v for _, v in tail))
+    pie(axes[1][0], "ISP-side downtime by day (time)", labels, vals, SEQ_COLORS[:len(vals)], note=fmt_dur)
+
+    tod = [("Night 00-06", 0, 6), ("Morning 06-12", 6, 12), ("Afternoon 12-18", 12, 18), ("Evening 18-24", 18, 24)]
+    tcount = [sum(1 for r in isp if lo <= r["a"].hour < hi) for _, lo, hi in tod]
+    pie(axes[1][1], "ISP-side outages by time of day (count)", [t[0] for t in tod], tcount, TOD_COLORS)
+
+    ax = axes[1][2]
+    hours = Counter(r["a"].hour for r in isp)
+    ax.bar(range(24), [hours.get(h, 0) for h in range(24)], color=ISP_COLOR)
+    ax.set_title("ISP-side outages by hour of day", fontsize=10, fontweight="bold", pad=8)
+    ax.set_xticks(range(0, 24, 3))
+    ax.set_xlabel("hour (outage start)", fontsize=8)
+    ax.set_ylabel("outages", fontsize=8)
+    ax.tick_params(labelsize=8)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+
+    fig.text(0.97, 0.018, "Netwatch charts v%s (%s)  \u00b7  by %s  \u00b7  generated %s"
+             % (VERSION, BUILD_DATE, AUTHOR, dt.datetime.now().strftime("%Y-%m-%d %H:%M")),
+             ha="right", fontsize=7, color="#888888")
+    fig.savefig(args.output, dpi=150)
+    print("wrote %s  (%d outages)" % (args.output, len(rows)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

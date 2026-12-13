@@ -25,7 +25,10 @@ static const char *CSS =
     ".lan{background:#ef6c00;} .unk{background:#616161;}"
     ".big{font-size:26pt;font-weight:bold;}"
     ".log{color:#cfcfcf;font-family:monospace;font-size:9pt;}"
-    "checkbutton label{color:#cfcfcf;}";
+    "checkbutton label{color:#cfcfcf;}"
+    ".credit{color:#7a7a7a;font-size:8pt;}";
+
+static char CREDIT[96];
 
 static struct {
     nw_cfg cfg;                 /* cfg.quiet doubles as the "muted" flag */
@@ -131,12 +134,17 @@ static gboolean on_delete(GtkWidget *w, GdkEvent *e, gpointer u)
 
 static void build_tray(void)
 {
-    GtkWidget *menu = gtk_menu_new(), *quit;
+    GtkWidget *menu = gtk_menu_new(), *quit, *who;
 
     A.dots[NW_UNKNOWN]  = make_dot(0.38, 0.38, 0.38);
     A.dots[NW_UP]       = make_dot(0.18, 0.62, 0.22);
     A.dots[NW_ISP_DOWN] = make_dot(0.85, 0.16, 0.16);
     A.dots[NW_LAN_DOWN] = make_dot(0.95, 0.52, 0.05);
+
+    who = gtk_menu_item_new_with_label(CREDIT);
+    gtk_widget_set_sensitive(who, FALSE);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), who);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
 
     A.show_item = gtk_menu_item_new_with_label("Show / hide window");
     A.mute_item = gtk_check_menu_item_new_with_label("Mute alarms");
@@ -261,6 +269,7 @@ static gboolean tick(gpointer u)
 
 static void build_ui(int start_hidden)
 {
+    GtkWidget *credit;
     GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     GtkWidget *foot = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     GtkCssProvider *css = gtk_css_provider_new();
@@ -274,7 +283,7 @@ static void build_ui(int start_hidden)
     snprintf(title, sizeof title, "Netwatch v%s", nw_version_string());
     A.win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(A.win), title);
-    gtk_window_set_default_size(GTK_WINDOW(A.win), 380, 310);
+    gtk_window_set_default_size(GTK_WINDOW(A.win), 380, 335);
     g_signal_connect(A.win, "delete-event", G_CALLBACK(on_delete), NULL);
     g_signal_connect(A.win, "destroy", G_CALLBACK(gtk_main_quit), NULL);
 
@@ -304,6 +313,13 @@ static void build_ui(int start_hidden)
     gtk_box_pack_start(GTK_BOX(foot), A.mute_chk, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(foot), A.stats, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(foot), A.hist, FALSE, FALSE, 0);
+
+    credit = gtk_label_new(CREDIT);
+    gtk_style_context_add_class(gtk_widget_get_style_context(credit), "credit");
+    gtk_widget_set_halign(credit, GTK_ALIGN_START);
+    gtk_widget_set_valign(credit, GTK_ALIGN_END);
+    gtk_widget_set_margin_top(credit, 6);
+    gtk_box_pack_end(GTK_BOX(foot), credit, TRUE, FALSE, 0);
 
     gtk_box_pack_start(GTK_BOX(root), A.card, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(root), foot, TRUE, TRUE, 0);
@@ -346,6 +362,7 @@ int main(int argc, char **argv)
     owns_log = nw_log_lock();
     nw_init_alerts();
     nw_mon_init(&A.mon, A.cfg.fails_needed);
+    snprintf(CREDIT, sizeof CREDIT, "Netwatch v%s \xc2\xb7 by %s", NW_VERSION, NW_AUTHOR);
     g_set_prgname("netwatch");
     gtk_init(NULL, NULL);
     build_ui(hidden);

@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <time.h>
 
-#define NW_VERSION "1.2.0"
+#define NW_VERSION "1.3.0"
 #define NW_AUTHOR  "Paymaan Jafari"
 #define NW_MAX_T   8
 

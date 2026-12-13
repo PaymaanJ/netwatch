@@ -23,10 +23,11 @@ netwatch-gui: src/gui.c src/core.c src/core.h
 install: all
 	install -Dm755 netwatch $(DESTDIR)$(PREFIX)/bin/netwatch
 	install -Dm755 netwatch-gui $(DESTDIR)$(PREFIX)/bin/netwatch-gui
+	install -Dm755 tools/netwatch-charts $(DESTDIR)$(PREFIX)/bin/netwatch-charts
 	install -Dm644 packaging/netwatch.desktop $(DESTDIR)$(PREFIX)/share/applications/netwatch.desktop
 
 uninstall:
-	rm -f $(DESTDIR)$(PREFIX)/bin/netwatch $(DESTDIR)$(PREFIX)/bin/netwatch-gui
+	rm -f $(DESTDIR)$(PREFIX)/bin/netwatch $(DESTDIR)$(PREFIX)/bin/netwatch-gui $(DESTDIR)$(PREFIX)/bin/netwatch-charts
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/netwatch.desktop
 
 clean:

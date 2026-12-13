@@ -4,7 +4,7 @@ Tiny network connectivity monitor for Linux, in C. A terminal version and a GTK3
 sharing one core. It warns you the moment your connection drops, tells you *where* it dropped,
 and keeps a log of every outage, which is useful evidence when an ISP won't listen.
 
-Author: Paymaan Jafari - License: MIT - Version: 1.2.0
+Author: Paymaan Jafari - License: MIT - Version: 1.3.0
 
 ## What it does
 
@@ -29,6 +29,17 @@ Author: Paymaan Jafari - License: MIT - Version: 1.2.0
 - Closing the window hides it to the tray; use Quit in the tray menu to exit.
 - The window also has a **Mute alarms** checkbox, kept in sync with the tray menu.
 - Terminal version: `kill -USR1 <pid>` toggles mute; `-q` starts muted.
+
+## Charts
+
+`netwatch-charts` draws one A4-landscape page from the outage log: pies for outages by cause,
+downtime by cause, ISP-side outage lengths, downtime by day and outages by time of day, plus a
+bar chart by hour. It needs `sudo apt install python3-matplotlib`.
+
+    netwatch-charts                          # writes netwatch-charts.png in the current folder
+    netwatch-charts -o outages.pdf           # PDF instead (format follows the extension)
+    netwatch-charts -s 2026-12-01            # only outages since that date
+    netwatch-charts -l /path/to/outages.csv  # another log file
 
 ## Build (Linux Mint / Ubuntu / Debian)
 
@@ -78,6 +89,8 @@ Autostart the GUI at login (hidden in the tray):
 
 ## Version history
 
+- 1.3.0 - new `netwatch-charts` tool (pie and bar charts of the log, PNG or PDF), author credit
+  shown small in the GUI window and tray menu, `make install` also installs the chart tool.
 - 1.2.0 - richer `-r` report (ISP side vs local link, median/longest, length buckets, per-day table,
   hour-of-day histogram, worst periods, longest outages), `-s DATE` filter, merges duplicate records,
   and a single-writer lock so two running instances can no longer double-log.
