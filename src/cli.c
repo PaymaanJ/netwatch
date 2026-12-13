@@ -30,6 +30,7 @@ static void usage(FILE *o)
           "                (toggle while running: kill -USR1 <pid>)\n"
           "  -v            print every probe on its own line\n"
           "  -r            print outage report from the log and exit\n"
+          "  -s DATE       with -r: only outages since DATE (YYYY-MM-DD or 'YYYY-MM-DD HH:MM')\n"
           "  -V            show version\n"
           "  -h            show this help\n", o);
 }
@@ -49,21 +50,33 @@ int main(int argc, char **argv)
     nw_sample s;
     struct timespec next, cur;
     struct sigaction sa;
-    int opt, verbose = 0, tty;
+    int opt, verbose = 0, tty, report = 0;
+    time_t since = 0;
 
     nw_cfg_init(&cfg);
-    while ((opt = getopt(argc, argv, "i:t:f:T:qvrVh")) != -1) {
+    while ((opt = getopt(argc, argv, "i:t:f:T:qvrs:Vh")) != -1) {
         int r = nw_cfg_opt(&cfg, opt, optarg);
         if (r < 0) return 2;
         if (r > 0) continue;
         switch (opt) {
         case 'v': verbose = 1; break;
-        case 'r': return nw_report(stdout);
+        case 'r': report = 1; break;
+        case 's':
+            since = nw_parse_date(optarg);
+            if (!since) {
+                fprintf(stderr, "netwatch: bad date '%s' (use YYYY-MM-DD or 'YYYY-MM-DD HH:MM')\n", optarg);
+                return 2;
+            }
+            break;
         case 'V': printf("netwatch %s\nAuthor: %s\n", nw_version_string(), NW_AUTHOR); return 0;
         case 'h': usage(stdout); return 0;
         default:  usage(stderr); return 2;
         }
     }
+
+    if (report) return nw_report(stdout, since);
+    if (!nw_log_lock())
+        fprintf(stderr, "note: another netwatch is already writing the outage log; this one will not log.\n");
 
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_sig;                 /* no SA_RESTART: sleep is interruptible */

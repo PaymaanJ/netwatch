@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <time.h>
 
-#define NW_VERSION "1.1.1"
+#define NW_VERSION "1.2.0"
 #define NW_AUTHOR  "Paymaan Jafari"
 #define NW_MAX_T   8
 
@@ -62,7 +62,9 @@ void        nw_fmt_dur(long secs, char *buf, size_t n);
 
 const char *nw_log_path(void);
 void        nw_log_outage(time_t from, time_t to, nw_state cause);
-int         nw_report(FILE *out);
+int         nw_log_lock(void);                 /* 1 = this process owns the log, 0 = another does */
+time_t      nw_parse_date(const char *s);      /* "YYYY-MM-DD[ HH:MM]" -> time_t, 0 on error */
+int         nw_report(FILE *out, time_t since); /* since = 0: whole log */
 
 void nw_init_alerts(void);
 /* sound: play a warning tone (DOWN only; restore notices stay silent) */

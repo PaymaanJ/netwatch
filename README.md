@@ -4,7 +4,7 @@ Tiny network connectivity monitor for Linux, in C. A terminal version and a GTK3
 sharing one core. It warns you the moment your connection drops, tells you *where* it dropped,
 and keeps a log of every outage, which is useful evidence when an ISP won't listen.
 
-Author: Paymaan Jafari - License: MIT - Version: 1.1.1
+Author: Paymaan Jafari - License: MIT - Version: 1.2.0
 
 ## What it does
 
@@ -41,7 +41,8 @@ Author: Paymaan Jafari - License: MIT - Version: 1.1.1
 
     ./netwatch                 # live status line, Ctrl+C to stop
     ./netwatch -v              # one line per probe
-    ./netwatch -r              # outage report from the log
+    ./netwatch -r              # outage report: totals, per day, by hour, worst periods
+    ./netwatch -r -s 2026-12-01   # report only from that date (or 'YYYY-MM-DD HH:MM')
     ./netwatch-gui             # window + tray icon
     ./netwatch-gui -m          # start hidden in the tray
     ./netwatch-gui -q          # start with alarms muted
@@ -50,7 +51,7 @@ Author: Paymaan Jafari - License: MIT - Version: 1.1.1
 
 Options (both programs): `-i SEC` interval, `-t MS` timeout, `-f N` failures needed,
 `-T IP[:PORT]` target (repeatable), `-q` start muted, `-V` version, `-h` help.
-CLI only: `-v` verbose, `-r` report. GUI only: `-m` start hidden in the tray.
+CLI only: `-v` verbose, `-r` report, `-s DATE` report start date. GUI only: `-m` start hidden in the tray.
 
 Autostart the GUI at login (hidden in the tray):
 `mkdir -p ~/.config/autostart && cp packaging/netwatch-autostart.desktop ~/.config/autostart/`
@@ -63,7 +64,8 @@ Autostart the GUI at login (hidden in the tray):
 - Alerts use `notify-send` and `paplay`, both present on a default Mint install.
 - The tray icon uses GtkStatusIcon, which Cinnamon supports. If your panel has no tray area,
   closing the window quits the program instead of hiding it.
-- Do not run both programs at once if you want a single, unduplicated outage log.
+- Only one netwatch process writes the outage log at a time (a lock file enforces it); a second
+  instance still monitors and alerts but does not log, so outages are never counted twice.
 
 ## Publish to GitHub
 
@@ -76,6 +78,9 @@ Autostart the GUI at login (hidden in the tray):
 
 ## Version history
 
+- 1.2.0 - richer `-r` report (ISP side vs local link, median/longest, length buckets, per-day table,
+  hour-of-day histogram, worst periods, longest outages), `-s DATE` filter, merges duplicate records,
+  and a single-writer lock so two running instances can no longer double-log.
 - 1.1.1 - fix: popups no longer stay on screen until dismissed. They now use normal urgency with a
   timeout (10 s for DOWN, 5 s for restored) and replace the previous netwatch popup.
 - 1.1.0 - system tray icon (state colours, menu), Mute alarms toggle (tray, window, SIGUSR1 in the

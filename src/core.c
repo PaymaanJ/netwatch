@@ -17,6 +17,7 @@
 #include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -301,6 +302,8 @@ static void mkdirs(const char *path)
     mkdir(tmp, 0755);
 }
 
+static int log_enabled = 1;
+
 void nw_log_outage(time_t from, time_t to, nw_state cause)
 {
     const char *path = nw_log_path();
@@ -308,6 +311,7 @@ void nw_log_outage(time_t from, time_t to, nw_state cause)
     int fresh;
     FILE *f;
 
+    if (!log_enabled) return;
     mkdirs(path);
     fresh = access(path, F_OK) != 0;
     f = fopen(path, "a");
@@ -320,37 +324,225 @@ void nw_log_outage(time_t from, time_t to, nw_state cause)
     fclose(f);
 }
 
-int nw_report(FILE *out)
+/* Only one netwatch process writes the outage log (two would double-count). */
+int nw_log_lock(void)
+{
+    char p[560];
+    int fd;
+
+    snprintf(p, sizeof p, "%s.lock", nw_log_path());
+    mkdirs(p);
+    fd = open(p, O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+    if (fd < 0) return 1;                       /* cannot lock: log anyway */
+    if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+        close(fd);
+        log_enabled = 0;
+        return 0;
+    }
+    return 1;                                   /* fd stays open for the process lifetime */
+}
+
+static time_t parse_ts(const char *s)
+{
+    struct tm tm;
+    memset(&tm, 0, sizeof tm);
+    if (!strptime(s, "%Y-%m-%d %H:%M:%S", &tm)) return 0;
+    tm.tm_isdst = -1;
+    return mktime(&tm);
+}
+
+time_t nw_parse_date(const char *s)
+{
+    struct tm tm;
+    memset(&tm, 0, sizeof tm);
+    if (!strptime(s, "%Y-%m-%d %H:%M", &tm)) {
+        memset(&tm, 0, sizeof tm);
+        if (!strptime(s, "%Y-%m-%d", &tm)) return 0;
+    }
+    tm.tm_isdst = -1;
+    return mktime(&tm);
+}
+
+typedef struct { time_t a, b; long dur; int isp; } rrow;
+typedef struct { time_t a, b; int n; long down; } cluster;
+
+static int cmp_start(const void *x, const void *y)
+{
+    const rrow *p = x, *q = y;
+    return p->a < q->a ? -1 : p->a > q->a;
+}
+static int cmp_dur_desc(const void *x, const void *y)
+{
+    long p = ((const rrow *)x)->dur, q = ((const rrow *)y)->dur;
+    return q > p ? 1 : q < p ? -1 : 0;
+}
+static int cmp_long(const void *x, const void *y)
+{
+    long p = *(const long *)x, q = *(const long *)y;
+    return p < q ? -1 : p > q;
+}
+static int cmp_cluster(const void *x, const void *y)
+{
+    long p = ((const cluster *)x)->down, q = ((const cluster *)y)->down;
+    return q > p ? 1 : q < p ? -1 : 0;
+}
+
+static void fmt_when(time_t t, const char *fmt, char *b, size_t n)
+{
+    struct tm tm;
+    localtime_r(&t, &tm);
+    strftime(b, n, fmt, &tm);
+}
+
+int nw_report(FILE *out, time_t since)
 {
     FILE *f = fopen(nw_log_path(), "r");
-    char line[256], first[24] = "", last[24] = "", d[32];
-    long n = 0, isp = 0, total = 0, longest = 0;
+    rrow *r = NULL, *isp = NULL;
+    cluster *cl = NULL;
+    long *durs = NULL;
+    size_t n = 0, cap = 0, m = 0, ni = 0, ncl = 0, i;
+    int dups = 0, nloc = 0, hours[24] = { 0 }, bucket[5] = { 0 }, hmax = 0;
+    long tot_isp = 0, tot_loc = 0, longest_isp = 0;
+    char line[256], t1[32], t2[32], d[32], d2[32];
 
     if (!f) {
         fprintf(out, "No outages logged yet (%s)\n", nw_log_path());
         return 0;
     }
-    if (!fgets(line, sizeof line, f)) { fclose(f); return 0; }   /* header */
+    if (!fgets(line, sizeof line, f)) { fclose(f); return 0; }          /* header */
     while (fgets(line, sizeof line, f)) {
         char a[24], b[24], c[16];
         long dur;
+        rrow x;
         if (sscanf(line, "%19[^,],%19[^,],%ld,%15s", a, b, &dur, c) != 4) continue;
-        if (!n) snprintf(first, sizeof first, "%s", a);
-        snprintf(last, sizeof last, "%s", a);
-        n++;
-        total += dur;
-        if (dur > longest) longest = dur;
-        if (!strcmp(c, "isp")) isp++;
+        x.a = parse_ts(a);
+        x.b = parse_ts(b);
+        if (!x.a || !x.b || x.a < since) continue;
+        x.dur = (long)(x.b - x.a);
+        x.isp = !strcmp(c, "isp");
+        if (n == cap) {
+            rrow *nr = realloc(r, (cap = cap ? cap * 2 : 256) * sizeof *r);
+            if (!nr) { free(r); fclose(f); return 1; }
+            r = nr;
+        }
+        r[n++] = x;
     }
     fclose(f);
 
+    if (!n) {
+        fprintf(out, "No outages in the selected period (%s)\n", nw_log_path());
+        free(r);
+        return 0;
+    }
+
+    /* merge overlapping records (left behind by two instances logging at once) */
+    qsort(r, n, sizeof *r, cmp_start);
+    for (i = 0; i < n; i++) {
+        if (m && r[i].a < r[m - 1].b) {
+            if (r[i].b > r[m - 1].b) {
+                r[m - 1].b = r[i].b;
+                r[m - 1].dur = (long)(r[m - 1].b - r[m - 1].a);
+            }
+            dups++;
+        } else {
+            r[m++] = r[i];
+        }
+    }
+
+    isp = malloc(m * sizeof *isp);
+    durs = malloc(m * sizeof *durs);
+    cl = malloc(m * sizeof *cl);
+    if (!isp || !durs || !cl) { free(r); free(isp); free(durs); free(cl); return 1; }
+
+    for (i = 0; i < m; i++) {
+        if (!r[i].isp) { nloc++; tot_loc += r[i].dur; continue; }
+        struct tm tm;
+        long dd = r[i].dur;
+        isp[ni] = r[i];
+        durs[ni++] = dd;
+        tot_isp += dd;
+        if (dd > longest_isp) longest_isp = dd;
+        bucket[dd < 10 ? 0 : dd < 30 ? 1 : dd <= 60 ? 2 : dd <= 300 ? 3 : 4]++;
+        localtime_r(&r[i].a, &tm);
+        hours[tm.tm_hour]++;
+    }
+    qsort(durs, ni, sizeof *durs, cmp_long);
+
+    fmt_when(r[0].a, "%Y-%m-%d %H:%M", t1, sizeof t1);
+    fmt_when(r[m - 1].b, "%Y-%m-%d %H:%M", t2, sizeof t2);
     fprintf(out, "Outage report  (%s)\n", nw_log_path());
-    fprintf(out, "  outages : %ld  (internet/ISP side: %ld, local link: %ld)\n", n, isp, n - isp);
-    nw_fmt_dur(total, d, sizeof d);
-    fprintf(out, "  total   : %s\n", d);
-    nw_fmt_dur(longest, d, sizeof d);
-    fprintf(out, "  longest : %s\n", d);
-    if (n) fprintf(out, "  first   : %s\n  last    : %s\n", first, last);
+    fprintf(out, "  period     : %s  to  %s\n", t1, t2);
+    if (dups) fprintf(out, "  note       : %d overlapping duplicate record(s) merged\n", dups);
+    nw_fmt_dur(tot_isp + tot_loc, d, sizeof d);
+    fprintf(out, "  all        : %zu outages, %s total downtime\n", m, d);
+    nw_fmt_dur(tot_isp, d, sizeof d);
+    nw_fmt_dur(ni ? durs[ni / 2] : 0, d2, sizeof d2);
+    fprintf(out, "  ISP side   : %zu outages, %s total, median %s", ni, d, d2);
+    nw_fmt_dur(longest_isp, d, sizeof d);
+    fprintf(out, ", longest %s\n", d);
+    nw_fmt_dur(tot_loc, d, sizeof d);
+    fprintf(out, "  local link : %d outages, %s total  (Wi-Fi/cable/router, not the ISP)\n", nloc, d);
+
+    if (ni) {
+        fprintf(out, "\nISP-side outage lengths:  <10s: %d   10-29s: %d   30-60s: %d   1-5min: %d   >5min: %d\n",
+                bucket[0], bucket[1], bucket[2], bucket[3], bucket[4]);
+
+        fprintf(out, "\nPer day (ISP side):\n");
+        for (i = 0; i < ni;) {
+            struct tm tm, tj;
+            size_t j = i;
+            long down = 0;
+            localtime_r(&isp[i].a, &tm);
+            while (j < ni) {
+                localtime_r(&isp[j].a, &tj);
+                if (tj.tm_yday != tm.tm_yday || tj.tm_year != tm.tm_year) break;
+                down += isp[j].dur;
+                j++;
+            }
+            fmt_when(isp[i].a, "%Y-%m-%d", t1, sizeof t1);
+            nw_fmt_dur(down, d, sizeof d);
+            fprintf(out, "  %s  %3zu %s  %s\n", t1, j - i, j - i == 1 ? "outage " : "outages", d);
+            i = j;
+        }
+
+        for (i = 0; i < 24; i++) if (hours[i] > hmax) hmax = hours[i];
+        fprintf(out, "\nBy hour of day (ISP side, outage starts):\n");
+        for (i = 0; i < 24; i++) {
+            int len = hmax ? hours[i] * 30 / hmax : 0;
+            if (hours[i] && !len) len = 1;
+            fprintf(out, "  %02zu:00  %3d  %.*s\n", i, hours[i], len, "##############################");
+        }
+
+        for (i = 0; i < ni;) {                       /* clusters: outages < 10 min apart */
+            size_t j = i + 1;
+            cluster c = { isp[i].a, isp[i].b, 1, isp[i].dur };
+            while (j < ni && isp[j].a - c.b < 600) {
+                c.b = isp[j].b > c.b ? isp[j].b : c.b;
+                c.n++;
+                c.down += isp[j].dur;
+                j++;
+            }
+            cl[ncl++] = c;
+            i = j;
+        }
+        qsort(cl, ncl, sizeof *cl, cmp_cluster);
+        fprintf(out, "\nWorst periods (outages less than 10 min apart):\n");
+        for (i = 0; i < ncl && i < 5; i++) {
+            fmt_when(cl[i].a, "%Y-%m-%d %H:%M", t1, sizeof t1);
+            fmt_when(cl[i].b, "%H:%M", t2, sizeof t2);
+            nw_fmt_dur(cl[i].down, d, sizeof d);
+            fprintf(out, "  %s - %s  %3d %s  %s down\n", t1, t2, cl[i].n, cl[i].n == 1 ? "outage " : "outages", d);
+        }
+
+        qsort(isp, ni, sizeof *isp, cmp_dur_desc);
+        fprintf(out, "\nLongest ISP-side outages:\n");
+        for (i = 0; i < ni && i < 5; i++) {
+            fmt_when(isp[i].a, "%Y-%m-%d %H:%M:%S", t1, sizeof t1);
+            nw_fmt_dur(isp[i].dur, d, sizeof d);
+            fprintf(out, "  %s  %s\n", t1, d);
+        }
+    }
+    free(r); free(isp); free(durs); free(cl);
     return 0;
 }
 

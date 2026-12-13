@@ -321,7 +321,7 @@ static void build_ui(int start_hidden)
 
 int main(int argc, char **argv)
 {
-    int opt, hidden = 0;
+    int opt, hidden = 0, owns_log;
 
     nw_cfg_init(&A.cfg);
     while ((opt = getopt(argc, argv, "i:t:f:T:qmVh")) != -1) {
@@ -343,11 +343,13 @@ int main(int argc, char **argv)
         }
     }
 
+    owns_log = nw_log_lock();
     nw_init_alerts();
     nw_mon_init(&A.mon, A.cfg.fails_needed);
     g_set_prgname("netwatch");
     gtk_init(NULL, NULL);
     build_ui(hidden);
+    if (!owns_log) hist_push("another netwatch is logging; this one won't");
     refresh();
     g_timeout_add_seconds(1, tick, NULL);
     start_probe();
